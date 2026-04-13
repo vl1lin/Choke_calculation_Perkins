@@ -1,145 +1,145 @@
 """
-perkins_choke.py
-Реализация методики Perkins (1993) для расчета многофазного потока через штуцер.
-Зависимости: scipy, numpy, dataclasses
+perkins_choke_v2.py
+Оптимизированная реализация методики Perkins (1993).
+Вынос предрассчитанных параметров в иммутабельный dataclass.
 """
 
 from dataclasses import dataclass
-from typing import Tuple
 import numpy as np
 from scipy.optimize import root_scalar
 
-# Константы и единицы
-CONST_K_DEFAULT = 0.826  # Дисcharge coefficient (Perkins avg)
-CONST_GC = 9.80665  # Гравитационная постоянная (м/с²) для согласования единиц
+CONST_K_DEFAULT = 0.826
 ATM_TO_PA = 101325.0
 DAY_TO_SEC = 86400.0
 
 
-@dataclass
+@dataclass(frozen=True)
 class FluidProps:
-    """Интерфейс PVT-свойств флюида в точке upstream."""
-    fm_gas_fr: float  # Массовая доля газа
-    fm_oil_fr: float  # Массовая доля нефти
-    fm_wat_fr: float  # Массовая доля воды
-
-    rho_gas: float  # Плотность газа (кг/м³)
-    rho_oil: float  # Плотность нефти (кг/м³)
-    rho_wat: float  # Плотность воды (кг/м³)
-
-    cv_gas: float  # Уд. теплоемкость газа при const V (Дж/кг·К)
-    cv_oil: float  # Уд. теплоемкость нефти (Дж/кг·К)
-    cv_wat: float  # Уд. теплоемкость воды (Дж/кг·К)
-
-    heat_capacity_ratio_gas: float  # F = Cp/Cv для газа
-    polytropic_exponent: float  # n
+    """PVT-свойства флюида на входе (Upstream)."""
+    fm_gas_fr: float
+    fm_oil_fr: float
+    fm_wat_fr: float
+    rho_gas: float
+    rho_oil: float
+    rho_wat: float
+    cv_gas: float
+    cv_oil: float
+    cv_wat: float
+    heat_capacity_ratio_gas: float
+    polytropic_exponent: float
 
 
 @dataclass
 class ChokeInput:
-    p_up_atma: float  # Давление на входе (атм)
-    p_down_atma: float  # Давление на выходе (атм)
-    t_up_c: float  # Температура на входе (°C)
-    d_up_m: float  # Диаметр трубы до штуцера (м)
-    d_choke_m: float  # Диаметр штуцера (м)
-    d_down_m: float  # Диаметр трубы после штуцера (м)
+    p_up_atma: float
+    p_down_atma: float
+    t_up_c: float
+    d_up_m: float
+    d_choke_m: float
+    d_down_m: float
     k_discharge: float = CONST_K_DEFAULT
     calibr_fr: float = 1.0
 
 
-@dataclass
-class Constant:
+@dataclass(frozen=True)
+class ChokeConstants:
+    """
+    Математические и геометрические константы, не зависящие от Pr.
+    Рассчитываются 1 раз на вызов calculate_choke_flow.
+    frozen=True гарантирует, что они не будут изменены внутри итераций оптимизатора.
+    """
+    n: float
+    fg: float
+    alpha: float
+    lambda_: float
+    gamma: float
+    area_ratio: float
+    rho_gas: float
+    a_choke: float
 
 
-def _calc_auxiliary(props: FluidProps) -> Tuple[float, float, float]:
-    """Вспомогательные коэффициенты для уравнений Перкинса."""
+def _build_constants(inp: ChokeInput, props: FluidProps) -> ChokeConstants:
+    """Собирает все инвариантные параметры в один объект."""
+    a_up = np.pi * (inp.d_up_m ** 2) / 4.0
+    a_choke = np.pi * (inp.d_choke_m ** 2) / 4.0
+
     alpha = props.rho_gas * (props.fm_oil_fr / props.rho_oil + props.fm_wat_fr / props.rho_wat)
     lambda_ = (props.fm_gas_fr +
                (props.fm_gas_fr * props.cv_gas + props.fm_oil_fr * props.cv_oil + props.fm_wat_fr * props.cv_wat) /
                (props.cv_gas * (props.heat_capacity_ratio_gas - 1)))
     gamma = props.fm_gas_fr + alpha
-    return alpha, lambda_, gamma
+
+    return ChokeConstants(
+        n=props.polytropic_exponent,
+        fg=props.fm_gas_fr,
+        alpha=alpha,
+        lambda_=lambda_,
+        gamma=gamma,
+        area_ratio=a_choke / a_up,
+        rho_gas=props.rho_gas,
+        a_choke=a_choke
+    )
 
 
-def _isentropic_mass_flow(
-        pr: float, props: FluidProps, a_up: float, a_choke: float, p_up_pa: float) -> float:
-    """Расчет изоэнтропийного массового расхода wi (кг/с) по Ур. A-28."""
-    n = props.polytropic_exponent
-    alpha, lambda_, gamma = _calc_auxiliary(props)
-    delta = props.fm_gas_fr * (pr ** (-1.0 / n)) + alpha
-
-    # Защита от деления на ноль и недопустимых Pr
+def _isentropic_mass_flow(pr: float, c: ChokeConstants, p_up_pa: float) -> float:
+    """Расчет wi по Ур. A-28."""
     pr = np.clip(pr, 1e-6, 1.0)
+    delta = c.fg * (pr ** (-1.0 / c.n)) + c.alpha
     if delta <= 1e-9:
         return 0.0
 
-    area_ratio = a_choke / a_up
-    term1 = lambda_ * (1.0 - pr ** ((n - 1.0) / n)) + alpha * (1.0 - pr)
-    term2 = 1.0 - (area_ratio * gamma / delta) ** 2
-
+    term1 = c.lambda_ * (1.0 - pr ** ((c.n - 1.0) / c.n)) + c.alpha * (1.0 - pr)
+    term2 = 1.0 - (c.area_ratio * c.gamma / delta) ** 2
     if term2 <= 1e-9:
         return 0.0
 
-    # 288 * gc в системе СИ заменяется на 2.0 * (коэффициент согласования единиц)
-    # В оригинале 288*gc = 2 * (144*32.174) для field units. В СИ: просто 2.0
-    wi = a_choke * np.sqrt(
-        (2.0 * p_up_pa * props.rho_gas / (delta ** 2)) * (term1 / term2)
-    )
-    return wi
+    # В СИ коэффициент 288*gc заменяется на 2.0 при использовании кг/м³ и Па
+    return c.a_choke * np.sqrt((2.0 * p_up_pa * c.rho_gas / delta ** 2) * (term1 / term2))
 
 
-def _derivative_wi(
-        pr: float, props: FluidProps, a_up: float, a_choke: float) -> float:
-    """Производная d(wi)/d(Pr) для поиска критического режима (Ур. A-30)."""
-    n = props.polytropic_exponent
-    alpha, lambda_, gamma = _calc_auxiliary(props)
-    delta = props.fm_gas_fr * (pr ** (-1.0 / n)) + alpha
-    betta = (props.fm_gas_fr / n) * (pr ** (-1.0 - 1.0 / n))
+def _derivative_wi(pr: float, c: ChokeConstants) -> float:
+    """
+    Производная d(wi)/d(Pr) для поиска Pr_crit (Ур. A-30).
+    Примечание: p_up_pa и a_choke опущены, т.к. они являются мультипликативными
+    константами и не влияют на положение корня производной.
+    """
+    delta = c.fg * (pr ** (-1.0 / c.n)) + c.alpha
+    betta = (c.fg / c.n) * (pr ** (-1.0 - 1.0 / c.n))
 
-    area_ratio = a_choke / a_up
-    term1 = 2.0 * lambda_ * (1.0 - pr ** ((n - 1.0) / n)) + 2.0 * alpha * (1.0 - pr)
-    term2 = delta * (1.0 - (area_ratio * gamma / delta) ** 2)
-    term3 = lambda_ * (1.0 - 1.0 / n) * (pr ** (-1.0 / n)) + alpha
+    term1 = 2.0 * c.lambda_ * (1.0 - pr ** ((c.n - 1.0) / c.n)) + 2.0 * c.alpha * (1.0 - pr)
+    term2 = delta * (1.0 - (c.area_ratio * c.gamma / delta) ** 2)
+    term3 = c.lambda_ * (1.0 - 1.0 / c.n) * (pr ** (-1.0 / c.n)) + c.alpha
 
     return term1 * betta - term2 * term3
 
 
 def calculate_choke_flow(inp: ChokeInput, props: FluidProps) -> dict:
-    """
-    Основной расчет штуцера по методике Perkins.
-    Возвращает словарь с результатами в удобных единицах.
-    """
-    # 1. Подготовка геометрии и давлений
-    a_up = np.pi * (inp.d_up_m ** 2) / 4.0
-    a_choke = np.pi * (inp.d_choke_m ** 2) / 4.0
+    """Основной расчет штуцера."""
+    # 1. Предрасчет констант (выполняется 1 раз)
+    c = _build_constants(inp, props)
     p_up_pa = inp.p_up_atma * ATM_TO_PA
 
-    # 2. Поиск критического отношения давлений Pr_crit (dwi/dPr = 0)
-    # Используем robust бисекцию/брендт, так как функция унимодальна на [0, 1]
+    # 2. Поиск Pr_crit
     try:
-        sol = root_scalar(_derivative_wi, args=(props, a_up, a_choke, p_up_pa),
-                          bracket=[0.01, 0.99], method='brentq')
-        """Алгоритм Брента. Комбинирует бисекцию, метод секущих и обратную квадратичную интерполяцию. 
-        Гарантирует сходимость, если функция меняет знак на отрезке. Работает за 3-7 итераций."""
+        sol = root_scalar(_derivative_wi, args=(c,), bracket=[0.01, 0.99], method='brentq')
         pr_crit = sol.root
     except ValueError:
-        # Если производная не меняет знак (редкий случай, чисто жидкостной поток)
         pr_crit = 0.0
 
-    # 3. Восстановленное давление сразу за горловиной (P3)
+    # 3. Восстановленное давление P3
     ratio_d = (inp.d_choke_m / inp.d_down_m) ** 1.85
     p3_pa = p_up_pa - (p_up_pa - inp.p_down_atma * ATM_TO_PA) / (1.0 - ratio_d)
     pr_actual = p3_pa / p_up_pa
 
-    # 4. Выбор режима течения
+    # 4. Выбор режима
     pr_use = max(pr_crit, min(pr_actual, 1.0))
     is_critical = pr_use == pr_crit
 
-    # 5. Расчет изэнтропного и фактического расхода
-    wi = _isentropic_mass_flow(pr_use, props, a_up, a_choke, p_up_pa)
-    w_actual = wi * inp.k_discharge * inp.calibr_fr  # кг/с
+    # 5. Расчет расхода
+    wi = _isentropic_mass_flow(pr_use, c, p_up_pa)
+    w_actual = wi * inp.k_discharge * inp.calibr_fr
 
-    # 6. Перевод в объемные дебиты (м³/сут)
+    # 6. Объемные дебиты
     q_oil = (w_actual * props.fm_oil_fr / props.rho_oil) * DAY_TO_SEC
     q_wat = (w_actual * props.fm_wat_fr / props.rho_wat) * DAY_TO_SEC
     q_liq = q_oil + q_wat
