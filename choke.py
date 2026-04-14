@@ -122,6 +122,8 @@ def calculate_choke_flow(inp: ChokeInput, props: FluidProps) -> dict:
     # 2. Поиск Pr_crit
     try:
         sol = root_scalar(_derivative_wi, args=(c,), bracket=[0.01, 0.99], method='brentq')
+        """Алгоритм Брента. Комбинирует бисекцию, метод секущих и обратную квадратичную интерполяцию. 
+        Гарантирует сходимость, если функция меняет знак на отрезке. Работает за 3-7 итераций."""
         pr_crit = sol.root
     except ValueError:
         pr_crit = 0.0
