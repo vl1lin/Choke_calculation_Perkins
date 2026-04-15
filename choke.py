@@ -81,34 +81,34 @@ def _build_constants(inp: ChokeInput, props: FluidProps) -> ChokeConstants:
     )
 
 
-def _isentropic_mass_flow(pr: float, c: ChokeConstants, p_up_pa: float) -> float:
+def _isentropic_mass_flow(pr: float, constants: ChokeConstants, p_up_pa: float) -> float:
     """Расчет wi по Ур. A-28."""
     pr = np.clip(pr, 1e-6, 1.0)
-    delta = c.fg * (pr ** (-1.0 / c.n)) + c.alpha
+    delta = constants.fg * (pr ** (-1.0 / constants.n)) + constants.alpha
     if delta <= 1e-9:
         return 0.0
 
-    term1 = c.lambda_ * (1.0 - pr ** ((c.n - 1.0) / c.n)) + c.alpha * (1.0 - pr)
-    term2 = 1.0 - (c.area_ratio * c.gamma / delta) ** 2
+    term1 = constants.lambda_ * (1.0 - pr ** ((constants.n - 1.0) / constants.n)) + constants.alpha * (1.0 - pr)
+    term2 = 1.0 - (constants.area_ratio * constants.gamma / delta) ** 2
     if term2 <= 1e-9:
         return 0.0
 
     # В СИ коэффициент 288*gc заменяется на 2.0 при использовании кг/м³ и Па
-    return c.a_choke * np.sqrt((2.0 * p_up_pa * c.rho_gas / delta ** 2) * (term1 / term2))
+    return constants.a_choke * np.sqrt((2.0 * p_up_pa * constants.rho_gas / delta ** 2) * (term1 / term2))
 
 
-def _derivative_wi(pr: float, c: ChokeConstants) -> float:
+def _derivative_wi(pr: float, constants: ChokeConstants) -> float:
     """
     Производная d(wi)/d(Pr) для поиска Pr_crit (Ур. A-30).
     Примечание: p_up_pa и a_choke опущены, т.к. они являются мультипликативными
     константами и не влияют на положение корня производной.
     """
-    delta = c.fg * (pr ** (-1.0 / c.n)) + c.alpha
-    betta = (c.fg / c.n) * (pr ** (-1.0 - 1.0 / c.n))
+    delta = constants.fg * (pr ** (-1.0 / constants.n)) + constants.alpha
+    betta = (constants.fg / constants.n) * (pr ** (-1.0 - 1.0 / constants.n))
 
-    term1 = 2.0 * c.lambda_ * (1.0 - pr ** ((c.n - 1.0) / c.n)) + 2.0 * c.alpha * (1.0 - pr)
-    term2 = delta * (1.0 - (c.area_ratio * c.gamma / delta) ** 2)
-    term3 = c.lambda_ * (1.0 - 1.0 / c.n) * (pr ** (-1.0 / c.n)) + c.alpha
+    term1 = 2.0 * constants.lambda_ * (1.0 - pr ** ((constants.n - 1.0) / constants.n)) + 2.0 * constants.alpha * (1.0 - pr)
+    term2 = delta * (1.0 - (constants.area_ratio * constants.gamma / delta) ** 2)
+    term3 = constants.lambda_ * (1.0 - 1.0 / constants.n) * (pr ** (-1.0 / constants.n)) + constants.alpha
 
     return term1 * betta - term2 * term3
 
@@ -116,12 +116,12 @@ def _derivative_wi(pr: float, c: ChokeConstants) -> float:
 def calculate_choke_flow(inp: ChokeInput, props: FluidProps) -> dict:
     """Основной расчет штуцера."""
     # 1. Предрасчет констант (выполняется 1 раз)
-    c = _build_constants(inp, props)
+    constants = _build_constants(inp, props)
     p_up_pa = inp.p_up_atma * ATM_TO_PA
 
     # 2. Поиск Pr_crit
     try:
-        sol = root_scalar(_derivative_wi, args=(c,), bracket=[0.01, 0.99], method='brentq')
+        sol = root_scalar(_derivative_wi, args=(constants,), bracket=[0.01, 0.99], method='brentq')
         """Алгоритм Брента. Комбинирует бисекцию, метод секущих и обратную квадратичную интерполяцию. 
         Гарантирует сходимость, если функция меняет знак на отрезке. Работает за 3-7 итераций."""
         pr_crit = sol.root
@@ -138,7 +138,7 @@ def calculate_choke_flow(inp: ChokeInput, props: FluidProps) -> dict:
     is_critical = pr_use == pr_crit
 
     # 5. Расчет расхода
-    wi = _isentropic_mass_flow(pr_use, c, p_up_pa)
+    wi = _isentropic_mass_flow(pr_use, constants, p_up_pa)
     w_actual = wi * inp.k_discharge * inp.calibr_fr
 
     # 6. Объемные дебиты

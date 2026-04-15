@@ -4,15 +4,13 @@ characteristics.py
 Отвечает за генерацию кривых "давление ↔ дебит" в обоих режимах.
 """
 
-from dataclasses import dataclass, field
-from typing import List, Tuple, Optional, Literal
+from dataclasses import dataclass
+from typing import List, Optional
 import numpy as np
 from scipy.optimize import brentq
 
 from choke import (
-    FluidProps, ChokeInput, calculate_choke_flow,
-    ATM_TO_PA, DAY_TO_SEC
-)
+    FluidProps, ChokeInput, calculate_choke_flow)
 
 
 @dataclass(frozen=True)
@@ -128,6 +126,7 @@ class ChokeCharacteristics:
                 maxiter=50
             )
             return root
+
         except ValueError:
             # Если корень не найден (например, дебит выше критического)
             # Возвращаем границу, где дебит ближе к целевому
