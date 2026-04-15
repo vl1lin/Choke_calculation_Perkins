@@ -58,10 +58,10 @@ class ChokeConstants:
     a_choke: float
 
 
-def _build_constants(inp: ChokeInput, props: FluidProps) -> ChokeConstants:
+def _build_constants(choke: ChokeInput, props: FluidProps) -> ChokeConstants:
     """Собирает все инвариантные параметры в один объект."""
-    a_up = np.pi * (inp.d_up_m ** 2) / 4.0
-    a_choke = np.pi * (inp.d_choke_m ** 2) / 4.0
+    a_up = np.pi * (choke.d_up_m ** 2) / 4.0
+    a_choke = np.pi * (choke.d_choke_m ** 2) / 4.0
 
     alpha = props.rho_gas * (props.fm_oil_fr / props.rho_oil + props.fm_wat_fr / props.rho_wat)
     lambda_ = (props.fm_gas_fr +
@@ -106,18 +106,19 @@ def _derivative_wi(pr: float, constants: ChokeConstants) -> float:
     delta = constants.fg * (pr ** (-1.0 / constants.n)) + constants.alpha
     betta = (constants.fg / constants.n) * (pr ** (-1.0 - 1.0 / constants.n))
 
-    term1 = 2.0 * constants.lambda_ * (1.0 - pr ** ((constants.n - 1.0) / constants.n)) + 2.0 * constants.alpha * (1.0 - pr)
+    term1 = (2.0 * constants.lambda_ * (1.0 - pr ** ((constants.n - 1.0) / constants.n))
+             + 2.0 * constants.alpha * (1.0 - pr))
     term2 = delta * (1.0 - (constants.area_ratio * constants.gamma / delta) ** 2)
     term3 = constants.lambda_ * (1.0 - 1.0 / constants.n) * (pr ** (-1.0 / constants.n)) + constants.alpha
 
     return term1 * betta - term2 * term3
 
 
-def calculate_choke_flow(inp: ChokeInput, props: FluidProps) -> dict:
+def calculate_choke_flow(choke: ChokeInput, props: FluidProps) -> dict:
     """Основной расчет штуцера."""
     # 1. Предрасчет констант (выполняется 1 раз)
-    constants = _build_constants(inp, props)
-    p_up_pa = inp.p_up_atma * ATM_TO_PA
+    constants = _build_constants(choke, props)
+    p_up_pa = choke.p_up_atma * ATM_TO_PA
 
     # 2. Поиск Pr_crit
     try:
@@ -129,8 +130,8 @@ def calculate_choke_flow(inp: ChokeInput, props: FluidProps) -> dict:
         pr_crit = 0.0
 
     # 3. Восстановленное давление P3
-    ratio_d = (inp.d_choke_m / inp.d_down_m) ** 1.85
-    p3_pa = p_up_pa - (p_up_pa - inp.p_down_atma * ATM_TO_PA) / (1.0 - ratio_d)
+    ratio_d = (choke.d_choke_m / choke.d_down_m) ** 1.85
+    p3_pa = p_up_pa - (p_up_pa - choke.p_down_atma * ATM_TO_PA) / (1.0 - ratio_d)
     pr_actual = p3_pa / p_up_pa
 
     # 4. Выбор режима
@@ -139,7 +140,7 @@ def calculate_choke_flow(inp: ChokeInput, props: FluidProps) -> dict:
 
     # 5. Расчет расхода
     wi = _isentropic_mass_flow(pr_use, constants, p_up_pa)
-    w_actual = wi * inp.k_discharge * inp.calibr_fr
+    w_actual = wi * choke.k_discharge * choke.calibr_fr
 
     # 6. Объемные дебиты
     q_oil = (w_actual * props.fm_oil_fr / props.rho_oil) * DAY_TO_SEC
