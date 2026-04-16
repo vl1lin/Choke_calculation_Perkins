@@ -9,8 +9,7 @@ from typing import List, Optional
 import numpy as np
 from scipy.optimize import brentq
 
-from choke import (
-    FluidProps, ChokeInput, calculate_choke_flow)
+from choke import (FluidProps, ChokeInput, calculate_choke_flow)
 
 
 @dataclass(frozen=True)
@@ -46,6 +45,16 @@ class ChokeCurve:
         }
 
 
+@dataclass(frozen=True)
+class ChokeGeometry:
+    d_up_m: float
+    d_choke_m: float
+    d_down_m: float
+    t_up_c: float
+    k_discharge: float
+    calibr_fr: float
+
+
 class ChokeCharacteristics:
     """
     Генератор характеристик штуцера.
@@ -57,34 +66,31 @@ class ChokeCharacteristics:
     Использует бинарный поиск для обращения функции calculate_choke_flow.
     """
 
-    def __init__(self, base_props: FluidProps, base_geometry: dict):
+    def __init__(self, base_props: FluidProps, base_geometry: ChokeGeometry):
         """
         Инициализация.
 
         :param base_props: PVT-свойства флюида (фиксированные для всей кривой)
-        :param base_geometry: Словарь с геометрией:
-            {d_up_m, d_choke_m, d_down_m, t_up_c, k_discharge, calibr_fr}
+        :param base_geometry: Класс - структура данных с геометрией
         """
         self.base_props = base_props
         self.base_geom = base_geometry
-        self._cache = {}  # Простой кэш для PVT-расчётов
 
     def _make_input(self, p_in: float, p_out: float) -> ChokeInput:
         """Создаёт ChokeInput из базовой геометрии и заданных давлений."""
         return ChokeInput(
             p_up_atma=p_in,
             p_down_atma=p_out,
-            t_up_c=self.base_geom["t_up_c"],
-            d_up_m=self.base_geom["d_up_m"],
-            d_choke_m=self.base_geom["d_choke_m"],
-            d_down_m=self.base_geom["d_down_m"],
-            k_discharge=self.base_geom.get("k_discharge", 0.826),
-            calibr_fr=self.base_geom.get("calibr_fr", 1.0)
+            t_up_c=self.base_geom.t_up_c,
+            d_up_m=self.base_geom.d_up_m,
+            d_choke_m=self.base_geom.d_choke_m,
+            d_down_m=self.base_geom.d_down_m,
+            k_discharge=self.base_geom.k_discharge if bool(self.base_geom.k_discharge) else 0.826,
+            calibr_fr=self.base_geom.calibr_fr if bool(self.base_geom.calibr_fr) else 1.0
         )
 
     def _calc_flow_for_pressures(self, p_in: float, p_out: float) -> dict:
-        """Обёртка над calculate_choke_flow с кэшированием PVT."""
-        # Кэш по ключу (p_in, p_out) можно расширить, если PVT дорогой
+        """Обёртка над calculate_choke_flow"""
         return calculate_choke_flow(
             self._make_input(p_in, p_out),
             self.base_props
@@ -125,7 +131,7 @@ class ChokeCharacteristics:
                 xtol=tol,
                 maxiter=50
             )
-            return root
+            return root[0]
 
         except ValueError:
             # Если корень не найден (например, дебит выше критического)
@@ -147,7 +153,8 @@ class ChokeCharacteristics:
         Строит кривую "входное давление ↔ дебит" при фиксированном выходном.
 
         :param p_out_fixed: Фиксированное давление на выходе, атм
-        :param q_min, q_max: Диапазон дебитов, м³/сут
+        :param q_min: Минимальный дебит, нижняя граница диапазон
+        :param q_max: верхняя граница диапазона, м3 / сут
         :param n_points: Количество точек на кривой
         :return: Объект ChokeCurve с данными
         """
@@ -203,7 +210,8 @@ class ChokeCharacteristics:
         Строит кривую "выходное давление ↔ дебит" при фиксированном входном.
 
         :param p_in_fixed: Фиксированное давление на входе, атм
-        :param q_min, q_max: Диапазон дебитов, м³/сут
+        :param q_min: Минимальный дебит, нижняя граница диапазона
+        :param q_max: Диапазон дебитов, м³/сут
         :param n_points: Количество точек на кривой
         :return: Объект ChokeCurve с данными
         """
