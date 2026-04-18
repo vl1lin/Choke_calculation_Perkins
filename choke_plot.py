@@ -9,7 +9,7 @@ from typing import List, Optional
 import numpy as np
 from scipy.optimize import brentq
 
-from choke import (
+from my_choke import (
     FluidProps, ChokeInput, calculate_choke_flow)
 
 

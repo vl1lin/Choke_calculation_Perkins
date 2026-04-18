@@ -4,7 +4,7 @@ demo_characteristics.py
 """
 
 import matplotlib.pyplot as plt
-from choke import FluidProps
+from my_choke import FluidProps
 from choke_plot import ChokeCharacteristics
 
 
@@ -80,8 +80,9 @@ def main():
     ax2.legend()
 
     plt.tight_layout()
-    plt.savefig("choke_characteristics.png", dpi=150)
-    print("✅ График сохранён: choke_characteristics.png")
+    plt.show()
+    # plt.savefig("choke_characteristics.png", dpi=150)
+    # print("✅ График сохранён: choke_characteristics.png")
 
     # 6. Вывод ключевых параметров
     print(f"\n📊 Ключевые параметры:")
