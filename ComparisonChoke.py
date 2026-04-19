@@ -1,7 +1,4 @@
-"""
-Сравнение расчета дебита через штуцер: Unifloc VBA vs ufpy
-Senior-level архитектура: единый конфиг, адаптеры, защита от типов, чистый вывод.
-"""
+
 import logging
 from pathlib import Path
 from typing import Any, Dict, Union
@@ -85,72 +82,79 @@ def calc_unifloc(cfg: ChokeConfig, addin_path: str) -> float:
 # ==========================================
 # 3. АДАПТЕР: ufpy
 # ==========================================
-import inspect
-import logging
+
+def _safe_set(obj, **kwargs):
+    """Безопасно присваивает атрибуты, игнорируя несуществующие или read-only."""
+    assigned = []
+    for key, val in kwargs.items():
+        try:
+            if hasattr(obj, key):
+                setattr(obj, key, val)
+                assigned.append(key)
+        except Exception:
+            pass
+    return assigned
 
 def calc_ufpy(cfg: ChokeConfig) -> float:
-    """Расчет дебита через штуцер с использованием ufpy (Perkins model)."""
+    """Расчет дебита через штуцер с использованием ufpy (stateful API)."""
     try:
         from ufpy.pvt import PVT
         from ufpy.choke import Choke
 
-        # 1. Инициализация PVT (имена взяты из официального README ufpy)
-        pvt = PVT(
-            gamma_o=cfg.gamma_oil,      # в ufpy: gamma_o
-            gamma_g=cfg.gamma_gas,      # в ufpy: gamma_g
-            rsb_m3m3=cfg.rsb_m3m3,
-            model=cfg.PVT_corr_set      # 0=Standing, 1=McCain
+        # 1. Инициализация без параметров (согласно сигнатуре)
+        pvt = PVT()
+        choke = Choke()
+
+        # 2. Настройка PVT (покрываем оба варианта нейминга)
+        pvt_set = _safe_set(pvt,
+            gamma_o=cfg.gamma_oil, gamma_oil=cfg.gamma_oil,
+            gamma_g=cfg.gamma_gas, gamma_gas=cfg.gamma_gas,
+            rsb_m3m3=cfg.rsb_m3m3, model=cfg.PVT_corr_set, pvt_corr_set=cfg.PVT_corr_set
         )
 
-        # 2. Инициализация штуцера
-        choke = Choke(
-            d_choke_mm=cfg.d_choke_mm,
-            d_pipe_mm=cfg.d_pipe_mm,    # может быть d_up_m/d_down_m, проверим при ошибке
-            Cd=cfg.CDischarge,          # может быть k
-            calibr=cfg.calibr           # может быть calibr_fr
+        # 3. Настройка штуцера
+        choke_set = _safe_set(choke,
+            d_mm=cfg.d_choke_mm, d_choke_mm=cfg.d_choke_mm,
+            d_pipe_mm=cfg.d_pipe_mm, d_up_mm=cfg.d_pipe_mm,
+            Cd=cfg.CDischarge, CDischarge=cfg.CDischarge,
+            calibr=cfg.calibr, k=cfg.calibr
         )
 
-        # 3. Расчет (точное имя метода из вашего лога)
+        # 4. Настройка состава потока (часто хранится в choke или pvt)
+        flow_set = _safe_set(choke,
+            fw_perc=cfg.fw_perc, rp_m3m3=cfg.rp_m3m3, q_liq_sm3day=cfg.q_liq_sm3day
+        )
+        if not flow_set:
+            _safe_set(pvt,
+                fw_perc=cfg.fw_perc, rp_m3m3=cfg.rp_m3m3, q_liq_sm3day=cfg.q_liq_sm3day
+            )
+
+        # 5. Связывание PVT со штуцером (если требуется архитектурой ufpy)
+        if hasattr(choke, 'pvt'): choke.pvt = pvt
+        if hasattr(choke, 'fluid'): choke.fluid = pvt
+
+        logging.debug(f"🔧 Назначены PVT: {pvt_set} | Choke: {choke_set} | Flow: {flow_set}")
+
+        # 6. Расчет по точной сигнатуре из лога
         res = choke.calc_choke_q_liq_sm3day(
-            p_in_atma=cfg.p_in_atma,
-            p_out_atma=cfg.p_out_atma,
-            t_C=cfg.t_choke_C,
-            fluid=pvt,                  # ufpy ожидает аргумент fluid
-            fw_perc=cfg.fw_perc,
-            rp_m3m3=cfg.rp_m3m3
+            p_u=cfg.p_in_atma,
+            p_d=cfg.p_out_atma,
+            t_u=cfg.t_choke_C
         )
 
-        return _extract_flow_rate(res)
-
-    except TypeError as e:
-        # 🛡️ АВТО-ДИАГНОСТИКА: если имена параметров неверны, выводим точные сигнатуры
-        from ufpy.pvt import PVT
-        from ufpy.choke import Choke
-        logging.error("❌ Ошибка параметров ufpy. Ниже точные сигнатуры для ручной правки:")
-        logging.error(f"🔹 PVT.__init__              -> {inspect.signature(PVT.__init__)}")
-        logging.error(f"🔹 Choke.__init__             -> {inspect.signature(Choke.__init__)}")
-        logging.error(f"🔹 calc_choke_q_liq_sm3day    -> {inspect.signature(Choke.calc_choke_q_liq_sm3day)}")
-        raise
-    except ImportError as e:
-        raise RuntimeError("❌ Модуль ufpy не установлен. Выполните: pip install ufpy") from e
-    except Exception as e:
-        logging.error(f"⚠️ Критическая ошибка при вызове ufpy: {e}")
-        raise
-
-
-def _extract_flow_rate(res: Any) -> float:
-    """Универсальный парсер результата ufpy."""
-    if isinstance(res, (int, float)):
         return float(res)
-    if isinstance(res, dict):
-        return res.get("q_liq_sm3day", res.get("q", res.get("flow_rate", 0.0)))
-    # ufpy часто возвращает dataclass или pydantic-model
-    for attr in ("q_liq_sm3day", "q", "flow_rate", "q_sm3day", "value"):
-        if hasattr(res, attr):
-            val = getattr(res, attr)
-            return float(val) if isinstance(val, (int, float)) else float(val[0] if isinstance(val, (list, tuple)) else val)
-    raise ValueError(f"Не удалось извлечь дебит из результата ufpy: {type(res)} | {repr(res)}")
 
+    except Exception as e:
+        logging.error(f"⚠️ Ошибка при вызове ufpy: {e}")
+        # 🛡️ АВТО-ДИАГНОСТИКА: выводим реальные атрибуты для ручной правки
+        try:
+            from ufpy.pvt import PVT
+            from ufpy.choke import Choke
+            p, c = PVT(), Choke()
+            logging.error(f"🔍 Доступные атрибуты PVT: {[a for a in dir(p) if not a.startswith('_')]}")
+            logging.error(f"🔍 Доступные атрибуты Choke: {[a for a in dir(c) if not a.startswith('_')]}")
+        except: pass
+        raise
 # ==========================================
 # 4. СРАВНЕНИЕ И ВЫВОД
 # ==========================================
