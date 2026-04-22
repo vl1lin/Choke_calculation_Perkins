@@ -27,6 +27,8 @@ class FluidProps:
     cv_wat: float
     heat_capacity_ratio_gas: float
     polytropic_exponent: float
+    gamma_gas: float = 0.75
+    gamma_oil: float = 0.86
 
 
 @dataclass
@@ -39,6 +41,8 @@ class ChokeInput:
     d_down_m: float
     k_discharge: float = CONST_K_DEFAULT
     calibr_fr: float = 1.0
+    d_choke_mm: float = 12.0
+    d_pipe_mm: float = 72.0
 
 
 @dataclass(frozen=True)
